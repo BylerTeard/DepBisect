@@ -100,14 +100,16 @@ def read_snapshot(path: Path, *, input_format: str = "auto") -> Snapshot:
     return read_snapshot_with_hash(path, input_format=input_format)[0]
 
 
-def read_snapshot_with_hash(path: Path, *, input_format: str = "auto") -> tuple[Snapshot, str]:
+def read_snapshot_with_hash(path: Path, *, input_format: str = "auto",
+                            data: bytes | None = None) -> tuple[Snapshot, str]:
     """Parse and hash the same bytes, even if the file changes during a probe."""
     if input_format not in INPUT_FORMATS:
         raise ValueError("input format must be auto, flat or uv")
     is_uv = input_format == "uv" or (input_format == "auto" and path.suffix.lower() == ".lock")
     if is_uv and tomllib is None:
         raise ValueError("uv.lock parsing requires Python 3.11+; flat pins work on 3.10")
-    data = path.read_bytes()
+    if data is None:
+        data = path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     if not is_uv:
         return Snapshot(read_pins(path, data=data), "flat"), digest

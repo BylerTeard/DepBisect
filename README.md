@@ -377,6 +377,19 @@ Each override accepts `auto`, `flat`, or `uv`. An omitted option inherits
 A parse error stops the comparison without trying another format. `bisect`
 still requires two snapshots of the same format.
 
+Pass `-` instead of a snapshot path to read that snapshot from standard input.
+For example, compare the committed lock with the one in your working tree.
+
+```bash
+git show HEAD:uv.lock | python -m depbisect diff - uv.lock --input-format uv
+```
+
+There is no filename to detect a format from, so `diff`, `bisect` and `probe`
+need an explicit `flat` or `uv` for it. `explain` and `export-pins` always read
+uv locks. Only one of the two snapshots can come from standard input. Its
+SHA-256 in a report covers the exact bytes received. For a file that is
+named `-`, pass `./-`.
+
 Use `diff --detailed` to see which changes affect the project's own dependencies.
 
 ```bash

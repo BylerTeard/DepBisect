@@ -12,7 +12,6 @@ from . import __version__
 from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate
 from .lockfiles import (
     INPUT_FORMATS,
-    read_snapshot,
     read_snapshot_with_hash,
     validate_pair,
     validate_snapshot,
@@ -44,6 +43,22 @@ def _package_name(value):
     if not DIST_NAME.fullmatch(value):
         raise argparse.ArgumentTypeError("expected a package name")
     return canonical(value)
+
+
+def _snapshot_path(value):
+    # Path("./-") equals Path("-"), so keep "-" as text and leave "./-" for a file with that name.
+    return value if value == "-" else Path(value)
+
+
+def _read_snapshot(parser, path, input_format):
+    """Parse and hash one snapshot, reading standard input if the argument was "-"."""
+    if path != "-":
+        return read_snapshot_with_hash(path, input_format=input_format)
+    if input_format == "auto":
+        parser.error("a snapshot from standard input needs an explicit format; pass --input-format flat or uv")
+    if sys.stdin is None:
+        parser.error("standard input is closed", _PATH)
+    return read_snapshot_with_hash(Path("<stdin>"), input_format=input_format, data=sys.stdin.buffer.read())
 
 
 def _next_step(result, *, scoped=False, time_exhausted=False):
@@ -179,7 +194,7 @@ _UV_PROJECTION_NOTE = (
 
 
 def _probe_one(parser, args, extra):
-    snapshot, digest = read_snapshot_with_hash(args.snapshot, input_format=args.input_format)
+    snapshot, digest = _read_snapshot(parser, args.snapshot, args.input_format)
     _validate_execution_args(parser, args)
     runner, selected = _prepare_runner(parser, args, extra, snapshot)
     started = monotonic()
@@ -255,8 +270,8 @@ def _run(argv):
     p.add_argument("report", type=Path, help="JSON file from bisect --json")
     for name in ("diff", "bisect"):
         p = sub.add_parser(name)
-        p.add_argument("good", type=Path, help="known-good flat pins or .lock (uv) snapshot")
-        p.add_argument("bad", type=Path, help="known-bad flat pins or .lock (uv) snapshot")
+        p.add_argument("good", type=_snapshot_path, help="known-good flat pins or .lock (uv) snapshot, or - for stdin")
+        p.add_argument("bad", type=_snapshot_path, help="known-bad flat pins or .lock (uv) snapshot, or - for stdin")
         p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                        help="format of both input snapshots (default: auto; .lock means uv, otherwise flat)")
         p.add_argument("--json", action="store_true")
@@ -295,13 +310,13 @@ def _run(argv):
             p.add_argument("--test", nargs="+", required=True,
                            help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
     p = sub.add_parser("export-pins", help="convert a supported uv lock to flat pins without running probes")
-    p.add_argument("snapshot", type=Path, help="uv lock to read, regardless of filename")
+    p.add_argument("snapshot", type=_snapshot_path, help="uv lock to read, regardless of filename, or - for stdin")
     p.add_argument("-o", "--output", type=Path, required=True, metavar="FILE", help="new flat snapshot file")
     p = sub.add_parser("explain", help="show why a uv lock includes a package")
-    p.add_argument("snapshot", type=Path, help="uv lock to inspect")
+    p.add_argument("snapshot", type=_snapshot_path, help="uv lock to inspect, or - for stdin")
     p.add_argument("package", help="dependency name")
     p = sub.add_parser("probe")
-    p.add_argument("snapshot", type=Path, help="flat pins or uv snapshot to probe once")
+    p.add_argument("snapshot", type=_snapshot_path, help="flat pins or uv snapshot to probe once, or - for stdin")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
     p.add_argument("--json", action="store_true")
@@ -327,7 +342,7 @@ def _run(argv):
         if args.mode == "export-pins":
             if extra:
                 parser.error("unexpected test arguments")
-            snapshot = read_snapshot(args.snapshot, input_format="uv")
+            snapshot, _ = _read_snapshot(parser, args.snapshot, "uv")
             digest = _write_pins(args.output, snapshot.pins)
             print(f"Exported {len(snapshot.pins)} pins to {args.output}")
             print(f"Snapshot SHA-256: {digest}")
@@ -335,7 +350,7 @@ def _run(argv):
         if args.mode == "explain":
             if extra:
                 parser.error("unexpected test arguments")
-            snapshot = read_snapshot(args.snapshot, input_format="uv")
+            snapshot, _ = _read_snapshot(parser, args.snapshot, "uv")
             for path in snapshot.dependency_paths(args.package):
                 print(" -> ".join(path))
             return 0
@@ -346,12 +361,14 @@ def _run(argv):
                 parser.error("unexpected test arguments")
             print(summarize(args.report))
             return 0
+        if args.good == args.bad == "-":
+            parser.error("only one snapshot can be read from standard input")
         good_format = bad_format = args.input_format
         if args.mode == "diff":
             good_format = args.good_format or args.input_format
             bad_format = args.bad_format or args.input_format
-        good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=good_format)
-        bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=bad_format)
+        good_snapshot, good_sha256 = _read_snapshot(parser, args.good, good_format)
+        bad_snapshot, bad_sha256 = _read_snapshot(parser, args.bad, bad_format)
         if args.mode == "diff":
             validate_pair(good_snapshot, bad_snapshot)
         good, bad = good_snapshot.pins, bad_snapshot.pins
